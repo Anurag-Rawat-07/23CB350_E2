@@ -21,8 +21,8 @@
 #       - actions:   a fixed safe list, e.g. ["Call 1930 now",
 #                    "Call your bank to block the account/card",
 #                    "Report at cybercrime.gov.in"]
-#       - draft:     {"en": ..., "hi": ...}, a simple fill-in-the-blanks
-#                    template in English and Hindi
+#       - draft:     {"en": ..., "hi": ..., "kn": ...}, a simple
+#                    fill-in-the-blanks template in English, Hindi and Kannada
 #
 #   Regexes to write (use Python's "re" module):
 #     - UPI ID: something@handle (e.g. name123@okaxis)
@@ -176,6 +176,17 @@ def triage(text: str) -> dict:
         f"धन्यवाद।"
     )
 
+    draft_kn = (
+        f"ಇವರಿಗೆ,\nಸೈಬರ್ ಅಪರಾಧ ವಿಭಾಗ\n\n"
+        f"ವಿಷಯ: ಆನ್‌ಲೈನ್ ವಂಚನೆಯ ಬಗ್ಗೆ ದೂರು\n\n"
+        f"ನಾನು ಶಂಕಿತ ಸೈಬರ್ ವಂಚನೆಯ ಪ್ರಕರಣವನ್ನು ವರದಿ ಮಾಡಲು ಬಯಸುತ್ತೇನೆ. "
+        f"ಇದರಲ್ಲಿ {amount_str} ಮೊತ್ತ ಒಳಗೊಂಡಿದೆ. "
+        f"ಶಂಕಿತನ UPI ID {upi_str} ಮತ್ತು ವಹಿವಾಟಿನ ಉಲ್ಲೇಖ ಸಂಖ್ಯೆ (UTR) {utr_str} ಆಗಿದೆ. "
+        f"ದಯವಿಟ್ಟು ತನಿಖೆ ನಡೆಸಿ ಅಗತ್ಯ ಕ್ರಮ ಕೈಗೊಳ್ಳಬೇಕೆಂದು ವಿನಂತಿಸುತ್ತೇನೆ.\n\n"
+        f"ಘಟನೆಯ ವಿವರಗಳು:\n{text}\n\n"
+        f"ಧನ್ಯವಾದಗಳು."
+    )
+
     return {
         "transcript": "",
         "category": category,
@@ -183,5 +194,6 @@ def triage(text: str) -> dict:
         "details": details,
         "missingFields": missing_fields,
         "actions": actions,
-        "draft": {"en": draft_en, "hi": draft_hi},
+        # Templates are free, so the backup fills in all three languages.
+        "draft": {"en": draft_en, "hi": draft_hi, "kn": draft_kn},
     }

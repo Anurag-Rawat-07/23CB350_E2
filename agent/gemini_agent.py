@@ -33,7 +33,8 @@
 #                 missingFields (list[str]), actions (list[str]), draft (Draft)
 #     Keep the field names in camelCase so they match the CASE SHAPE exactly.
 #
-#   - Function analyze_incident(text, language, audio_path, image_paths) -> dict
+#   - Function analyze_incident(text, language, audio_path, image_paths,
+#                               transcript) -> dict
 #       Input:  the typed text, "en"/"hi", one optional audio file path, and
 #               0–3 image file paths
 #       Output: a dict with the Analysis fields (use analysis.model_dump())
@@ -94,6 +95,9 @@
 
 import os
 import mimetypes
+import shutil
+import subprocess
+import tempfile
 from typing import Optional
 
 from pydantic import BaseModel
@@ -116,7 +120,12 @@ def _get_client():             #helper function
         api_key = os.getenv("GEMINI_API_KEY")
         if not api_key:
             raise ValueError("GEMINI_API_KEY is not set in agent/.env")
-        _client = genai.Client(api_key=api_key)
+        # Structured JSON output (response_schema) is only on the v1beta API.
+        # With the plain v1 API Gemini answers "JSON mode is not enabled".
+        _client = genai.Client(
+            api_key=api_key,
+            http_options=types.HttpOptions(api_version="v1beta"),
+        )
     return _client
 
 
@@ -136,8 +145,9 @@ class Details(BaseModel):
 
 
 class Draft(BaseModel):
+    # Only English is generated up front. Hindi and Kannada are translated on
+    # demand (main.py → POST /translate) when the user opens that tab.
     en: str
-    hi: str
 
 
 class Analysis(BaseModel):
@@ -163,26 +173,89 @@ You are a cyber-fraud triage assistant for Indian citizens.
 Analyse the user's fraud report (text, optional voice note, optional screenshots).
 
 TASKS:
-1. **Transcribe** the voice note if one is included. If there is no voice note,
-   set transcript to an empty string.
+1. **Transcribe** the voice note if one is included as audio. If a
+   "[Voice note transcript]" is already given, copy it into transcript as is.
+   If there is no voice note, set transcript to an empty string.
 2. **Category** — pick exactly ONE code from this list:
 {CATEGORY_LIST}
-3. **Urgency** — choose one:
+3. **Urgency** — choose one (write it in lowercase exactly as shown):
    - critical: money lost in the last 24 hours OR the fraud is still happening
    - high:     money lost earlier, OR an account/identity is compromised
    - medium:   threats or harassment with no money lost
    - low:      suspicious contact only
 4. **Details** — extract every fact you can find. Leave a field as null/empty
-   if it is NOT present, and NEVER guess. List all empty fields in missingFields.
-   Fields: suspectName, suspectPhone, suspectUpiId, bank, utr, amount, paymentApp, dateTime.
+   if it is NOT present, and NEVER guess. List all empty fields in missingFields,
+   using these exact field names:
+   suspectName, suspectPhone, suspectUpiId, bank, utr, amount, paymentApp, dateTime.
+   amount is a plain number in rupees (e.g. 125000), without commas or currency signs.
 5. **Actions** — write the first steps the victim should take, in order.
    Example: "Call 1930 (National Cyber Crime Helpline) now".
-6. **Draft** — write a formal complaint letter in both English (en) and Hindi (hi).
+6. **Draft** — write a formal complaint letter in English (en) only,
+   addressed to the Cyber Crime Cell, using only the facts above. Use placeholders
+   like [Your name] for anything unknown. Use line breaks between paragraphs.
+
+The [Language: ..] tag says which language the user typed or spoke in
+("en" = English, "hi" = Hindi, "kn" = Kannada). Write actions and the draft in
+English, whatever the input language. The transcript stays
+in the language that was spoken.
 
 SAFETY RULE: Never ask the user for an OTP, PIN, or password.
 
 Respond ONLY with valid JSON matching the schema provided.
 """
+
+
+# ---------------------------------------------------------------------------
+# Audio helpers
+# ---------------------------------------------------------------------------
+# Python's mimetypes says ".webm" is "video/webm", so set audio types by hand.
+AUDIO_MIME_BY_EXT = {
+    ".webm": "audio/webm",
+    ".ogg": "audio/ogg",
+    ".oga": "audio/ogg",
+    ".m4a": "audio/mp4",
+    ".mp4": "audio/mp4",
+    ".mp3": "audio/mp3",
+    ".wav": "audio/wav",
+    ".aac": "audio/aac",
+    ".flac": "audio/flac",
+    ".aiff": "audio/aiff",
+}
+
+
+def _webm_to_ogg(path: str) -> bytes | None:
+    """Chrome records Opus audio in a WebM box, which Gemini does not list as
+    supported. Re-box it as OGG (no re-encoding) with ffmpeg, if installed."""
+    if not shutil.which("ffmpeg"):
+        return None
+    with tempfile.NamedTemporaryFile(suffix=".ogg", delete=False) as tmp:
+        out_path = tmp.name
+    try:
+        subprocess.run(
+            ["ffmpeg", "-y", "-loglevel", "error", "-i", path, "-vn", "-c:a", "copy", out_path],
+            check=True,
+            timeout=60,
+        )
+        with open(out_path, "rb") as f:
+            return f.read()
+    except Exception as e:
+        print(f"ffmpeg webm→ogg conversion failed, sending webm as is: {e}")
+        return None
+    finally:
+        if os.path.exists(out_path):
+            os.remove(out_path)
+
+
+def _read_audio(path: str) -> tuple[bytes, str]:
+    """Return (bytes, mime_type) for the voice note, converting webm if possible."""
+    ext = os.path.splitext(path)[1].lower()
+    if ext == ".webm":
+        converted = _webm_to_ogg(path)
+        if converted:
+            return converted, "audio/ogg"
+    mime_type = AUDIO_MIME_BY_EXT.get(ext) or mimetypes.guess_type(path)[0] or "audio/webm"
+    with open(path, "rb") as f:
+        return f.read(), mime_type
 
 
 # ---------------------------------------------------------------------------
@@ -194,10 +267,14 @@ def analyze_incident(
     language: str = "en",
     audio_path: str | None = None,
     image_paths: list[str] | None = None,
+    transcript: str | None = None,
 ) -> dict:
     """
     Send the report to Gemini and return the structured Analysis as a dict.
     Raises on any API or parsing error so the caller can fall back.
+
+    transcript: the voice note already transcribed by Sarvam AI (sarvam.py).
+    When it is given, main.py does not send the audio itself.
     """
     image_paths = image_paths or []
 
@@ -206,18 +283,20 @@ def analyze_incident(
 
     # Add user text
     user_text = f"[Language: {language}]\n\n{text}" if text else f"[Language: {language}]"
+    if transcript:
+        user_text += f"\n\n[Voice note transcript]\n{transcript}"
     contents.append(user_text)
 
     # Add audio file if provided
     if audio_path and os.path.isfile(audio_path):
-        audio_bytes = open(audio_path, "rb").read()
-        mime_type = mimetypes.guess_type(audio_path)[0] or "audio/webm"
+        audio_bytes, mime_type = _read_audio(audio_path)
         contents.append(types.Part.from_bytes(data=audio_bytes, mime_type=mime_type))
 
     # Add image files
     for img_path in image_paths:
         if img_path and os.path.isfile(img_path):
-            img_bytes = open(img_path, "rb").read()
+            with open(img_path, "rb") as f:
+                img_bytes = f.read()
             mime_type = mimetypes.guess_type(img_path)[0] or "image/png"
             contents.append(types.Part.from_bytes(data=img_bytes, mime_type=mime_type))
 
@@ -240,3 +319,28 @@ def analyze_incident(
         raise ValueError("Gemini returned an empty or unparseable response.")
 
     return analysis.model_dump()
+
+
+# ---------------------------------------------------------------------------
+# Translation (backup when Sarvam translate is not available)
+# ---------------------------------------------------------------------------
+LANGUAGE_NAMES = {"hi": "Hindi", "kn": "Kannada"}
+
+
+def translate_text(text: str, target: str) -> str:
+    """Translate an English complaint letter into Hindi or Kannada with Gemini.
+    Raises on any error."""
+    name = LANGUAGE_NAMES.get(target)
+    if not name:
+        raise ValueError(f"Unsupported language: {target}")
+    prompt = (
+        f"Translate this formal complaint letter from English into {name}. "
+        "Keep the exact same line breaks and paragraphs. Keep UPI IDs, UTR numbers, "
+        "phone numbers, amounts, URLs and [placeholders] exactly as they are. "
+        "Reply with the translated letter only.\n\n" + text
+    )
+    response = _get_client().models.generate_content(model=MODEL, contents=prompt)
+    translated = (response.text or "").strip()
+    if not translated:
+        raise ValueError("Gemini returned an empty translation.")
+    return translated

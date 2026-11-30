@@ -32,5 +32,26 @@
 #   - `git status`, to check that a file really is ignored
 # =============================================================================
 
-agent/venv/
-agent/.env
+# Packages
+node_modules/
+
+# Secrets (keep the .env.example files)
+.env
+
+# User uploads (private data), keep the empty folder
+server/uploads/*
+!server/uploads/.gitkeep
+
+# Build output
+client/dist/
+
+# Python
+venv/
+.venv/
+__pycache__/
+*.pyc
+
+# Extras
+*.log
+.DS_Store
+Thumbs.db
