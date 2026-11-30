@@ -55,3 +55,67 @@
  *   - enum validation and default values
  *   - The timestamps option
  */
+
+import mongoose from "mongoose";
+
+const detailsSchema = new mongoose.Schema(
+  {
+    suspectName: { type: String, default: null },
+    suspectPhone: { type: String, default: null },
+    suspectUpiId: { type: String, default: null },
+    bank: { type: String, default: null },
+    utr: { type: String, default: null },
+    amount: { type: Number, default: null },
+    paymentApp: { type: String, default: null },
+    dateTime: { type: String, default: null },
+  },
+  { _id: false }
+);
+
+const legalSectionSchema = new mongoose.Schema(
+  {
+    act: String,
+    section: String,
+    note: String,
+  },
+  { _id: false }
+);
+
+const helplineSchema = new mongoose.Schema(
+  {
+    name: String,
+    phone: { type: String, default: null },
+    url: { type: String, default: null },
+  },
+  { _id: false }
+);
+
+const caseSchema = new mongoose.Schema(
+  {
+    text: { type: String, default: "" },
+    transcript: { type: String, default: "" },
+    language: { type: String, enum: ["en", "hi", "kn"], default: "en" },
+    category: { type: String, default: "OTHER" },
+    urgency: {
+      type: String,
+      enum: ["critical", "high", "medium", "low"],
+      default: "medium",
+    },
+    details: { type: detailsSchema, default: () => ({}) },
+    missingFields: { type: [String], default: [] },
+    actions: { type: [String], default: [] },
+    // en is written with the analysis. hi and kn are translated on demand
+    // (POST /api/cases/:id/draft/:lang) and saved here.
+    draft: {
+      en: { type: String, default: "" },
+      hi: { type: String, default: "" },
+      kn: { type: String, default: "" },
+    },
+    legalSections: { type: [legalSectionSchema], default: [] },
+    helplines: { type: [helplineSchema], default: [] },
+    usedFallback: { type: Boolean, default: false },
+  },
+  { timestamps: true }
+);
+
+export default mongoose.model("Case", caseSchema);

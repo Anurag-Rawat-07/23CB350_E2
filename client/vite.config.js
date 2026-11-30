@@ -31,3 +31,21 @@
  *   - Dev proxies, and why they avoid CORS errors
  *   - export default and ES modules
  */
+
+import { defineConfig } from "vite";
+import react from "@vitejs/plugin-react";
+
+export default defineConfig({
+  plugins: [react()],
+  server: {
+    port: 5173,
+    host: true, // also listen on the Wi-Fi address, so a phone can open it
+    proxy: {
+      "/api": {
+        // Override with API_PROXY_TARGET if the server runs somewhere else.
+        target: process.env.API_PROXY_TARGET || "http://localhost:5000",
+        changeOrigin: true,
+      },
+    },
+  },
+});

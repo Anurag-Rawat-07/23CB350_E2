@@ -1,7 +1,7 @@
 # E2
 
 E2 is a web app that helps Indian cyber-fraud victims get ready to report.
-The victim describes what happened by typing, recording a voice note and/or uploading payment screenshots. Gemini AI turns this into a fraud category, an urgency level, the key details (UPI ID, UTR, amount, bank) and a complaint draft in English and Hindi.
+The victim describes what happened by typing, recording a voice note and/or uploading payment screenshots. Gemini AI turns this into a fraud category, an urgency level, the key details (UPI ID, UTR, amount, bank) and a complaint draft in English, which can be translated into Hindi or Kannada.
 
 The result page shows what to do first (for example, "Call 1930 now"), along with helplines and the legal sections that may apply. **The app never files anything. It only prepares the user.**
 
@@ -29,11 +29,32 @@ The result page shows what to do first (for example, "Call 1930 now"), along wit
 - **Server:** Node 20, Express, Mongoose, multer, dotenv, cors
 - **Agent:** Python 3.10+, FastAPI, uvicorn, python-dotenv
 - **AI:** Google Gemini through the `google-genai` Python package (_not_ the old `google-generativeai`)
+- **Speech and translation:** Sarvam AI (`agent/sarvam.py`): Saaras speech-to-text for voice notes, Bulbul text-to-speech for the "Listen" buttons, and Sarvam Translate for the Hindi and Kannada complaint drafts
+- **Languages:** English, Hindi and Kannada (input, voice notes, complaint draft and read-aloud)
 - **Database:** MongoDB (local or Atlas)
 
 Right now every file contains **comments only**. Each one explains what to build, which files it talks to, the steps to follow and the concepts to learn first.
 
-## Setup (do this later, when you start coding)
+## Quick start with Docker
+
+1. Copy `.env.example` (in the project root) to `.env` and set `GEMINI_API_KEY` and `SARVAM_API_KEY`.
+2. Run:
+   ```bash
+   docker compose up --build
+   ```
+3. Open http://localhost:5173
+
+This starts MongoDB, the agent, the server and the client (built and served by nginx, which forwards `/api` to the server). The server and agent share an `uploads` volume, so the agent can read the files the server saves. Without a Gemini key the app still works, but it uses the basic regex fallback.
+
+## Using it on a phone (PWA)
+
+The app is a Progressive Web App. Click **Open on phone** at the top of the page and scan the QR code with the phone's camera. The phone and the computer must be on the same Wi-Fi.
+
+- A phone can't open `localhost`. If the dialog can't find your computer's address, type it there (find it with `ipconfig` on Windows or `hostname -I` on Linux), for example `192.168.1.5:5173`. You can also set `PUBLIC_URL` in `.env`.
+- On a plain `http://192.168...` address the phone can view and submit reports. **Voice recording and installing the app need HTTPS.** For those, set `COMPOSE_PROFILES=tunnel` in `.env` and run `docker compose up --build`. This starts a free Cloudflare tunnel with an `https://<random>.trycloudflare.com` address, and the QR code uses it automatically. Anyone with that link can open the app while it runs, so use fake data only.
+- To install: on Android/Chrome, open the browser menu → **Add to Home screen** (or **Install app**). On iPhone/Safari, tap Share → **Add to Home Screen**.
+
+## Setup without Docker
 
 1. **Create the Vite app in `client/`:**
    ```bash
@@ -53,7 +74,8 @@ Right now every file contains **comments only**. Each one explains what to build
 3. **Get a free Gemini API key** from Google AI Studio: https://aistudio.google.com/apikey
 4. **Copy both `.env.example` files to `.env`:**
    - `server/.env`: `PORT`, `MONGO_URI`, `AGENT_URL`
-   - `agent/.env`: `GEMINI_API_KEY`, `GEMINI_MODEL`, `AGENT_PORT`
+   - `agent/.env`: `GEMINI_API_KEY`, `GEMINI_MODEL`, `AGENT_PORT`, `SARVAM_API_KEY`
+     (get a Sarvam key at https://dashboard.sarvam.ai)
 
    Never commit either `.env` file.
 
@@ -86,7 +108,12 @@ Shared files (`App.jsx`, `main.jsx`, `vite.config.js`, `.gitignore`, the `.env.e
 
 - `POST /api/cases`: multipart form with `text`, `language`, `audio` (optional) and `images` (up to 3). The server saves the files, asks the agent to analyse them, saves the case in MongoDB and returns it.
 - `GET /api/cases/:id`: returns one case.
+- `POST /api/tts`: JSON `{ text, language }`. Returns MP3 audio of the text read aloud.
+- `GET /api/share-url`: the address a phone should open, for the QR code.
+- `POST /api/cases/:id/draft/:lang`: the complaint in Hindi (`hi`) or Kannada (`kn`). Translated from the English draft the first time, then saved with the case.
 
 **Agent** (called only by the server):
 
-- `POST /analyze`: JSON `{ text, language, audio_path, image_paths }`. Returns the analysis. Gemini is used first, and `fallback.py` takes over if Gemini fails. Test it at http://localhost:8000/docs.
+- `POST /analyze`: JSON `{ text, language, audio_path, image_paths }`. Returns the analysis. The voice note is transcribed by Sarvam AI first (if that fails, Gemini gets the audio). Gemini is used next, and `fallback.py` takes over if Gemini fails. Test it at http://localhost:8000/docs.
+- `POST /tts`: JSON `{ text, language }`. Returns MP3 audio from Sarvam AI text-to-speech.
+- `POST /translate`: JSON `{ text, target }` (`hi` or `kn`). Sarvam AI translate, with Gemini as a backup.

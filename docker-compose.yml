@@ -1,0 +1,101 @@
+# Start everything with:  docker compose up --build
+# Then open http://localhost:5173
+#
+# Needs a .env file next to this file with GEMINI_API_KEY and SARVAM_API_KEY (see .env.example).
+
+services:
+  mongo:
+    image: mongo:7
+    restart: unless-stopped
+    volumes:
+      - mongo-data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+
+  agent:
+    build: ./agent
+    restart: unless-stopped
+    environment:
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
+      SARVAM_API_KEY: ${SARVAM_API_KEY:-}
+      SARVAM_STT_MODEL: ${SARVAM_STT_MODEL:-saaras:v4}
+      SARVAM_TTS_MODEL: ${SARVAM_TTS_MODEL:-bulbul:v3}
+      SARVAM_TTS_SPEAKER: ${SARVAM_TTS_SPEAKER:-}
+      SARVAM_TRANSLATE_MODEL: ${SARVAM_TRANSLATE_MODEL:-sarvam-translate:v1}
+      AGENT_PORT: "8000"
+    volumes:
+      # The server saves uploads here and sends their paths to the agent,
+      # so both containers mount the same volume at the same path.
+      - uploads:/data/uploads
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 5s
+
+  server:
+    build: ./server
+    restart: unless-stopped
+    environment:
+      PORT: "5000"
+      MONGO_URI: ${MONGO_URI:-mongodb://mongo:27017/e2}
+      AGENT_URL: http://agent:8000
+      UPLOAD_DIR: /data/uploads
+      # For the "Open on phone" QR code
+      PUBLIC_URL: ${PUBLIC_URL:-}
+      TUNNEL_METRICS_URL: http://tunnel:2000
+      HOSTINFO_FILE: /data/hostinfo/host.json
+    volumes:
+      - uploads:/data/uploads
+      - hostinfo:/data/hostinfo:ro
+    depends_on:
+      mongo:
+        condition: service_healthy
+      agent:
+        condition: service_healthy
+      hostinfo:
+        condition: service_started
+
+  client:
+    build: ./client
+    restart: unless-stopped
+    ports:
+      - "${CLIENT_PORT:-5173}:80"
+    depends_on:
+      - server
+
+  # Finds this computer's Wi-Fi address for the "Open on phone" QR code.
+  # It runs on the host network (the only place that address is visible) and
+  # shares it with the server through the "hostinfo" volume.
+  hostinfo:
+    build: ./server
+    command: ["node", "hostinfo.js"]
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      HOSTINFO_FILE: /data/hostinfo/host.json
+    volumes:
+      - hostinfo:/data/hostinfo
+
+  # Optional: a free HTTPS address (https://<random>.trycloudflare.com) so a
+  # phone can record voice notes and install the app (both need https).
+  # Turn it on with COMPOSE_PROFILES=tunnel in .env. Anyone with the link can
+  # open the app while it runs, so use fake data only.
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    profiles: ["tunnel"]
+    restart: unless-stopped
+    command: tunnel --no-autoupdate --metrics 0.0.0.0:2000 --url http://client:80
+    depends_on:
+      - client
+
+volumes:
+  mongo-data:
+  uploads:
+  hostinfo:
